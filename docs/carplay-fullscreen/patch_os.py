@@ -126,10 +126,22 @@ PATCHES = [
 FILES = {'layoutCreators.dat'}          # ROM files; everything else is a ROM module (exe/dll)
 
 
+def apply_patches(nk, rom):
+    """the ROM image with every edit in PATCHES applied"""
+    new = bytearray(nk)
+    regions = {}
+    print('patching:')
+    for pid, name, pat, at, old, newb, why in PATCHES:
+        if name not in regions:
+            regions[name] = L.Region(nk, rom.file(name) if name in FILES else rom.module(name), name)
+        L.apply(new, regions[name], pid, pat, old, newb, why, at)
+    return bytes(new)
+
+
 def main():
     if len(sys.argv) != 3: sys.exit(__doc__)
     src, dst = sys.argv[1:3]
-    if os.path.abspath(src) == os.path.abspath(dst): sys.exit('output must be a new file')
+    if os.path.lexists(dst): sys.exit(f'{dst} already exists: delete it or choose another name')
     t0 = time.time()
     raw = open(src, 'rb').read()
     print(f'input  {src}\n       {len(raw)} bytes  sha256 {hashlib.sha256(raw).hexdigest().upper()}')
@@ -145,14 +157,7 @@ def main():
     fr, nk = L.frames_parse(blk)
     print(f'  {len(fr)} LZ4 frames, ROM image {len(nk):#x} bytes')
     rom = L.CeRom(nk)
-    new = bytearray(nk)
-    regions = {}
-    print('patching:')
-    for pid, name, pat, at, old, newb, why in PATCHES:
-        if name not in regions:
-            regions[name] = L.Region(nk, rom.file(name) if name in FILES else rom.module(name), name)
-        L.apply(new, regions[name], pid, pat, old, newb, why, at)
-    new = bytes(new)
+    new = apply_patches(nk, rom)
     print('re-packing the changed LZ4 frames:')
     blk2 = L.frames_splice(blk, fr, nk, new)
     fr2, chk = L.frames_parse(blk2)
@@ -162,7 +167,7 @@ def main():
     blocks[1][2] = L.crc16(blk2)
     out = L.vbf_build(hdr, blocks)
     L.vbf_parse(out)                               # file_checksum self-check
-    open(dst, 'wb').write(out)
+    open(dst, 'xb').write(out)
     print(f'output {dst}\n       {len(out)} bytes  sha256 {hashlib.sha256(out).hexdigest().upper()}')
     print(f'{len(PATCHES)} edits, done in {time.time() - t0:.0f} s')
 

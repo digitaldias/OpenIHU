@@ -23,53 +23,78 @@ def load(p):
     return hdr, blocks
 
 
+def is_os_rom(part, i):
+    """the block that holds nk.bin"""
+    return part == '32141792' and i == 1
+
+
+def info(hdr, blocks, part):
+    print(f'sw_part_number {part}, data_format {L.vbf_header_field(hdr, "data_format_identifier")}, '
+          f'file_checksum {L.vbf_file_checksum(hdr):#010x}')
+    for i, (a, d, c) in enumerate(blocks):
+        print(f'block {i}: addr {a:#010x} compressed {len(d):#x} crc16 {c:#06x}')
+
+
+def unpack(blocks, part, out):
+    os.makedirs(out, exist_ok=True)
+    for i, (_, d, c) in enumerate(blocks):
+        dec, _, _ = L.lzss_decode(d)
+        if L.crc16(dec) != c: sys.exit(f'block {i}: CRC16 mismatch')
+        open(os.path.join(out, f'block{i}.bin'), 'wb').write(dec)
+        print(f'block{i}.bin  {len(dec):#x} bytes')
+        if is_os_rom(part, i): unpack_nk(dec, out)
+
+
+def unpack_nk(dec, out):
+    frames, nk = L.frames_parse(dec)
+    open(os.path.join(out, 'nk.bin'), 'wb').write(nk)
+    print(f'nk.bin      {len(nk):#x} bytes ({len(frames)} LZ4 frames)')
+
+
+def fold_nk(nkp, old, new):
+    """block 1 with an edited nk.bin folded in, or `new` if nk.bin is unchanged"""
+    frames, nk = L.frames_parse(old)
+    nk2 = open(nkp, 'rb').read()
+    if len(nk2) != len(nk): sys.exit('nk.bin length changed')
+    if nk2 == bytes(nk): return new
+    print('nk.bin changed: re-packing LZ4 frames')
+    return L.frames_splice(old, frames, bytes(nk), nk2)
+
+
+def pack_block(blk, i, part, src):
+    """re-encode blk in place if its files in src differ from it"""
+    comp = blk[1]
+    p = os.path.join(src, f'block{i}.bin')
+    nkp = os.path.join(src, 'nk.bin')
+    use_nk = is_os_rom(part, i) and os.path.exists(nkp)
+    if not (os.path.exists(p) or use_nk): return
+    old, _, _ = L.lzss_decode(comp); old = bytes(old)
+    new = open(p, 'rb').read() if os.path.exists(p) else old
+    if use_nk: new = fold_nk(nkp, old, new)
+    if new == old: return
+    if len(new) != len(old): sys.exit(f'block{i}.bin length changed')
+    print(f'block {i}: re-encoding')
+    blk[1] = L.lzss_splice(comp, old, new); blk[2] = L.crc16(new)
+
+
+def pack(hdr, blocks, src, outp):
+    if os.path.lexists(outp): sys.exit(f'{outp} already exists: delete it or choose another name')
+    part = L.vbf_header_field(hdr, 'sw_part_number')
+    for i, blk in enumerate(blocks):
+        pack_block(blk, i, part, src)
+    out = L.vbf_build(hdr, blocks); L.vbf_parse(out)
+    open(outp, 'xb').write(out); print('wrote', outp, len(out))
+
+
 def main():
     if len(sys.argv) < 3: sys.exit(__doc__)
     cmd = sys.argv[1]
     hdr, blocks = load(sys.argv[2])
     part = L.vbf_header_field(hdr, 'sw_part_number')
-    if cmd == 'info':
-        print(f'sw_part_number {part}, data_format {L.vbf_header_field(hdr, "data_format_identifier")}, '
-              f'file_checksum {L.vbf_file_checksum(hdr):#010x}')
-        for i, (a, d, c) in enumerate(blocks):
-            print(f'block {i}: addr {a:#010x} compressed {len(d):#x} crc16 {c:#06x}')
-        return
-    if cmd == 'unpack':
-        out = sys.argv[3]; os.makedirs(out, exist_ok=True)
-        for i, (a, d, c) in enumerate(blocks):
-            dec, _, _ = L.lzss_decode(d)
-            if L.crc16(dec) != c: sys.exit(f'block {i}: CRC16 mismatch')
-            open(os.path.join(out, f'block{i}.bin'), 'wb').write(dec)
-            print(f'block{i}.bin  {len(dec):#x} bytes')
-            if part == '32141792' and i == 1:
-                fr, nk = L.frames_parse(dec)
-                open(os.path.join(out, 'nk.bin'), 'wb').write(nk)
-                print(f'nk.bin      {len(nk):#x} bytes ({len(fr)} LZ4 frames)')
-        return
-    if cmd == 'pack':
-        d, outp = sys.argv[3], sys.argv[4]
-        for i, blk in enumerate(blocks):
-            a, comp, c = blk
-            p = os.path.join(d, f'block{i}.bin')
-            nkp = os.path.join(d, 'nk.bin')
-            if not os.path.exists(p) and not (part == '32141792' and i == 1 and os.path.exists(nkp)): continue
-            old, _, _ = L.lzss_decode(comp); old = bytes(old)
-            new = open(p, 'rb').read() if os.path.exists(p) else old
-            if part == '32141792' and i == 1 and os.path.exists(nkp):
-                fr, nk = L.frames_parse(old)
-                nk2 = open(nkp, 'rb').read()
-                if len(nk2) != len(nk): sys.exit('nk.bin length changed')
-                if nk2 != bytes(nk):
-                    print('nk.bin changed: re-packing LZ4 frames')
-                    new = L.frames_splice(old, fr, bytes(nk), nk2)
-            if new == old: continue
-            if len(new) != len(old): sys.exit(f'block{i}.bin length changed')
-            print(f'block {i}: re-encoding')
-            blk[1] = L.lzss_splice(comp, old, new); blk[2] = L.crc16(new)
-        out = L.vbf_build(hdr, blocks); L.vbf_parse(out)
-        open(outp, 'wb').write(out); print('wrote', outp, len(out))
-        return
-    sys.exit(__doc__)
+    if cmd == 'info': info(hdr, blocks, part)
+    elif cmd == 'unpack': unpack(blocks, part, sys.argv[3])
+    elif cmd == 'pack': pack(hdr, blocks, sys.argv[3], sys.argv[4])
+    else: sys.exit(__doc__)
 
 
 if __name__ == '__main__':
