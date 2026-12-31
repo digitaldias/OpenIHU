@@ -39,13 +39,19 @@ def refusal(info, max_bytes=MAX_BYTES, allow_image=False):
         return "not a whole disk (use diskN, not diskNsM)"
     if virtual and not allow_image:
         return "a disk image or synthesized disk"
-    if not virtual:
-        if info.get("Internal", True):
-            return "an internal disk"
-        if not (info.get("RemovableMedia") or info.get("Ejectable")):
-            return "not removable or ejectable"
+    why = None if virtual else physical_refusal(info)
+    if why:
+        return why
     if info.get("TotalSize", 0) > max_bytes:
         return "larger than %d GB (see --max-gb)" % (max_bytes // 10**9)
+    return None
+
+
+def physical_refusal(info):
+    if info.get("Internal", True):
+        return "an internal disk"
+    if not (info.get("RemovableMedia") or info.get("Ejectable")):
+        return "not removable or ejectable"
     return None
 
 
@@ -102,9 +108,13 @@ def digest(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def hidden_or_spaced(name):
+    return name.startswith(".") or " " in name
+
+
 def check_vbf(path):
     name = os.path.basename(path)
-    if not name.lower().endswith(".vbf") or name.startswith(".") or " " in name:
+    if not name.lower().endswith(".vbf") or hidden_or_spaced(name):
         sys.exit("expected a .vbf file without spaces in its name, not " + name)
     with open(path, "rb") as f:
         if not f.read(11) == b"vbf_version":
